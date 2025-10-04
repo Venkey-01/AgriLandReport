@@ -1,0 +1,152 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <title>Crop Suitability Test</title>
+  <style>
+    body { font-family: Arial, sans-serif; margin: 2em; }
+    label { display: block; margin-top: 1em; }
+    input, select { margin-top: 0.5em; }
+    button { margin-top: 1.5em; }
+    #result { margin-top: 2em; font-weight: bold; }
+  </style>
+</head>
+<body>
+  <h2>Crop Suitability Prediction</h2>
+  <form id="suitabilityForm">
+    <label>Nitrogen (N): <input type="number" step="any" name="N" required></label>
+    <label>Phosphorus (P): <input type="number" step="any" name="P" required></label>
+    <label>Potassium (K): <input type="number" step="any" name="K" required></label>
+    <label>pH: <input type="number" step="any" name="ph" required></label>
+    <label>Soil Moisture: <input type="number" step="any" name="soil_moisture" required></label>
+    <label>Organic Matter: <input type="number" step="any" name="organic_matter" required></label>
+    <label>Crop Name: <input type="text" name="crop_name" required></label>
+    <button type="submit">Predict Suitability</button>
+  </form>
+  <button id="fetchAnalysis">Use Latest Analysis Values</button>
+  <button id="downloadPDF" style="margin-left:1em; display:none;">Download PDF Report</button>
+  <div id="result"></div>
+  <script>
+    document.getElementById('fetchAnalysis').onclick = async function() {
+      document.getElementById('result').textContent = '';
+      document.getElementById('downloadPDF').style.display = 'none';
+      let points;
+      // Try geolocation for real-time coordinates
+      if (navigator.geolocation) {
+        document.getElementById('result').textContent = 'Detecting location...';
+        try {
+          const pos = await new Promise((resolve, reject) =>
+            navigator.geolocation.getCurrentPosition(resolve, reject, {timeout:5000})
+          );
+          const { latitude, longitude } = pos.coords;
+          // Small square polygon around current location
+          const offset = 0.0005;
+          points = [
+            [longitude, latitude],
+            [longitude + offset, latitude],
+            [longitude + offset, latitude + offset],
+            [longitude, latitude + offset],
+            [longitude, latitude]
+          ];
+        } catch {
+          points = null;
+        }
+      }
+      if (!points) {
+        // Fallback: use a fixed polygon
+        points = [
+          [80.123, 16.543],
+          [80.124, 16.544],
+          [80.125, 16.543],
+          [80.123, 16.543]
+        ];
+      }
+      try {
+        let res = await fetch('/api/analyze', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ Points: points })
+        });
+        let json = await res.json();
+        let surface = json?.data?.soilData?.surface || {};
+        let N = surface.nitrogen?.['nitrogen_0-5cm_mean'];
+        let P = json?.data?.analysis?.nutrientAnalysis?.phosphorus?.level;
+        let K = json?.data?.analysis?.nutrientAnalysis?.potassium?.level;
+        let ph = surface.phh2o?.['phh2o_0-5cm_mean'];
+        let organic_matter = surface.soc?.['soc_0-5cm_mean'];
+        let soil_moisture = json?.data?.soilMoisture;
+
+        document.querySelector('input[name="N"]').value = N ?? '';
+        document.querySelector('input[name="P"]').value = P ?? '';
+        document.querySelector('input[name="K"]').value = K ?? '';
+        document.querySelector('input[name="ph"]').value = ph ?? '';
+        document.querySelector('input[name="soil_moisture"]').value = soil_moisture ?? '';
+        document.querySelector('input[name="organic_matter"]').value = organic_matter ?? '';
+        document.getElementById('result').textContent = 'Latest real-time values loaded.';
+        // Store for PDF download
+        window._latestAnalysis = { N, P, K, ph, soil_moisture, organic_matter, points };
+        document.getElementById('downloadPDF').style.display = '';
+      } catch (err) {
+        document.getElementById('result').textContent = 'Error fetching analysis values.';
+      }
+    };
+
+    document.getElementById('downloadPDF').onclick = async function() {
+      const vals = window._latestAnalysis;
+      if (!vals) {
+        document.getElementById('result').textContent = 'Please fetch analysis values first.';
+        return;
+      }
+      try {
+        // Call backend to generate PDF (implement this endpoint in backend if not present)
+        const res = await fetch('/api/crop-suitability-pdf', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(vals)
+        });
+        if (!res.ok) throw new Error('PDF generation failed');
+        const blob = await res.blob();
+        const url = window.URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = 'crop-suitability-report.pdf';
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        window.URL.revokeObjectURL(url);
+      } catch (err) {
+        document.getElementById('result').textContent = 'Error downloading PDF.';
+      }
+    };
+    document.getElementById('suitabilityForm').onsubmit = async function(e) {
+      e.preventDefault();
+      const form = e.target;
+      const data = {
+        N: form.N.value,
+        P: form.P.value,
+        K: form.K.value,
+        ph: form.ph.value,
+        soil_moisture: form.soil_moisture.value,
+        organic_matter: form.organic_matter.value,
+        crop_name: form.crop_name.value
+      };
+      document.getElementById('result').textContent = 'Predicting...';
+      try {
+        const res = await fetch('/api/crop-suitability', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(data)
+        });
+        const json = await res.json();
+        if (json.suitability) {
+          document.getElementById('result').textContent = `Suitability: ${json.suitability}`;
+        } else {
+          document.getElementById('result').textContent = `Error: ${json.error || 'Unknown error'}`;
+        }
+      } catch (err) {
+        document.getElementById('result').textContent = 'Error connecting to backend.';
+      }
+    };
+  </script>
+</body>
+</html>
